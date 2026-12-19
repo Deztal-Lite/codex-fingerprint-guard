@@ -19,7 +19,7 @@
 - 回复 `继续`（或 `continue`） → **放行整个会话**，之后不再拦截。
 - 正常匹配、结果不确定、网络错误或没登录 → **放行**，并给出简短提示。
 
-**不依赖 GPT Relay、不需要本地反代、不修改 `model_provider`，也不保存聊天内容。**
+不修改你的 `model_provider`，也不保存聊天内容。
 
 ### 安装（3 步）
 
@@ -51,16 +51,26 @@
 - 被拦后回复「继续」即可放行当前会话；新开会话会重新检测。
 - 拿不准时不拦；检测出错也不拦（fail-open），不会耽误工作。
 
-### 为什么说“不依赖反代”
+### 指纹请求走哪里
 
 默认 `provider=auto` 会**跟随 Codex 当前的模型配置**：
 
 | 你的 Codex 当前配置 | 指纹请求发往 |
 | --- | --- |
 | 默认 OpenAI / ChatGPT 登录 | 直接用 `~/.codex/auth.json` 的 ChatGPT 登录 |
-| 自定义提供方（如 GPT Relay） | 跟随它的 `base_url`、API Key、请求头和代理 |
+| 自定义提供方 | 跟随它的 `base_url`、API Key、请求头和代理 |
 
-所以：**Codex 本身不用 Relay 时，插件也完全不用 Relay。** 想强制用当前 ChatGPT 登录，可设 `CODEX_FP_PROVIDER=chatgpt`；想强制直连兼容服务，可设 `provider: "custom"` 并填写 `baseUrl` 和 API Key（需要支持 Responses 协议）。
+指纹请求只会发往你为 Codex 配置的同一上游。想强制用当前 ChatGPT 登录，可设 `CODEX_FP_PROVIDER=chatgpt`；想强制直连某个兼容服务，可设 `provider: "custom"` 并填写 `baseUrl` 和 API Key（需要支持 Responses 协议）。
+
+### 支持哪些模型
+
+默认只检测 `gpt-6.3-astra`，由 `settings.json` 的 `models` 控制。参考库包含 **84 个候选模型**，覆盖 GPT、Claude、Gemini、DeepSeek 等系列，例如 `gpt-6.2-astra`、`gpt-6-astra`、`gpt-6.1-terra`、`gpt-6-sol`。
+
+```json
+{ "models": ["gpt-6.3-astra", "gpt-6.2-astra"] }
+```
+
+目前只有 `gpt-6.3-astra` 做过真实账号验证；其他模型是否准确取决于 Dubias 参考库。**不在候选库里的模型不要加入 `models`**，否则可能被误判为异常。未加入 `models` 的模型会直接放行，不做检测。
 
 ### 可选设置
 
@@ -99,7 +109,7 @@ node scripts\check.mjs --provider chatgpt --json
 
 - **这是统计指纹，不是官方鉴定**，可能有误报。只有 3 个样本都有效、且 Top-1 ≥ 60% 或当前模型 < 10% 时才会拦。遇到误报，回复「继续」即可，或改成 `mode: "warn"`。
 - **隐私**：不保存 prompt、模型回复或 API key。状态文件只记录候选概率、样本数和时间；OAuth token 只在内存中使用，必要时刷新并写回 `~/.codex/auth.json`。
-- **数据**：离线快照 `data/lmfpd-data.bin` 约 12.4 MB，包含 84 个候选模型；来自 Dubias/lmfpd 公开数据。检测不依赖额外网络服务。
+- **数据**：离线快照 `data/lmfpd-data.bin` 约 12.4 MB，包含 84 个候选模型；来自 Dubias/lmfpd 公开数据。检测时只需要访问你的模型上游。
 - **平台**：安装脚本针对 Windows；其他平台可手动执行 `codex plugin marketplace add` 与 `codex plugin add`。
 
 ### 开发
@@ -128,7 +138,7 @@ A “litmus test” for the model behind Codex. Before the first message of each
 - Reply `继续` (or `continue`) → **allow the whole session**; no more checks in that session.
 - Normal match, unclear result, network error, or missing login → **allow** with a short notice.
 
-**No GPT Relay, no local relay, no `model_provider` changes, and no chat content stored.**
+Your `model_provider` is left untouched, and no chat content is stored.
 
 ### Install (3 steps)
 
@@ -160,16 +170,26 @@ A “litmus test” for the model behind Codex. Before the first message of each
 - When blocked, reply 「继续」 to allow the current session. A new session is checked again.
 - Unclear results and detector errors are fail-open: the prompt is not blocked.
 
-### Why it is not tied to a relay
+### Where fingerprint requests go
 
 With the default `provider=auto`, the plugin **follows your current Codex model configuration**:
 
 | Your Codex configuration | Where fingerprint requests go |
 | --- | --- |
 | Default OpenAI / ChatGPT login | Directly through the ChatGPT login in `~/.codex/auth.json` |
-| A custom provider (e.g. GPT Relay) | Its `base_url`, API key, headers, and proxy |
+| A custom provider | Its `base_url`, API key, headers, and proxy |
 
-So **if Codex itself does not use a relay, neither does this plugin.** To force the current ChatGPT login, set `CODEX_FP_PROVIDER=chatgpt`. To force a specific compatible endpoint, set `provider: "custom"` with `baseUrl` and an API key (Responses API required).
+Fingerprint requests go only to the same upstream configured for your Codex. To force the current ChatGPT login, set `CODEX_FP_PROVIDER=chatgpt`. To force a specific compatible endpoint, set `provider: "custom"` with `baseUrl` and an API key (Responses API required).
+
+### Supported models
+
+By default the guard checks only `gpt-6.3-astra`, controlled by `models` in `settings.json`. The reference bank contains **84 candidate models** across GPT, Claude, Gemini, DeepSeek, and more — e.g. `gpt-6.2-astra`, `gpt-6-astra`, `gpt-6.1-terra`, `gpt-6-sol`.
+
+```json
+{ "models": ["gpt-6.3-astra", "gpt-6.2-astra"] }
+```
+
+Only `gpt-6.3-astra` has been validated with a real account; accuracy for other models depends on the Dubias reference data. **Do not add model IDs that are not in the candidate bank** to `models`; they may be misclassified as mismatches. Models not listed in `models` are allowed without a check.
 
 ### Optional settings
 
@@ -208,7 +228,7 @@ Exit codes: `0` pass; `2` mismatch; `1` unclear or error. The result is saved to
 
 - **This is a statistical fingerprint, not an official model attestation.** False positives are possible. A block requires 3 valid samples and either Top-1 ≥ 60% or the current model's probability < 10%. If it flags a normal answer, reply 「继续」 or switch to `mode: "warn"`.
 - **Privacy:** prompts, replies, and API keys are never stored. State files only contain candidate probabilities, sample counts, and timestamps. OAuth tokens are used only in memory and, when needed, refreshed and written back to `~/.codex/auth.json`.
-- **Data:** the offline snapshot `data/lmfpd-data.bin` is about 12.4 MB and covers 84 candidate models. It comes from the public Dubias/lmfpd data; detection needs no additional network service.
+- **Data:** the offline snapshot `data/lmfpd-data.bin` is about 12.4 MB and covers 84 candidate models. It comes from the public Dubias/lmfpd data; detection only needs access to your model upstream.
 - **Platform:** the install script targets Windows. On other platforms, run `codex plugin marketplace add` and `codex plugin add` manually.
 
 ### Development
