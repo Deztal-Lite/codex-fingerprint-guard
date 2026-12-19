@@ -1,0 +1,18 @@
+{
+  "description": "发消息前用 Dubias 模型指纹检查当前 Codex 回答是否真的来自 gpt-6.3-astra。",
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/hook.mjs\"",
+            "commandWindows": "if ($env:PLUGIN_ROOT) { $pluginRoot = $env:PLUGIN_ROOT } else { $pluginRoot = $env:CLAUDE_PLUGIN_ROOT }; & node \"$pluginRoot\\hooks\\hook.mjs\"",
+            "timeout": 600,
+            "statusMessage": "🧬 模型指纹自检中（约 20–120 秒，最多约 4 分钟）"
+          }
+        ]
+      }
+    ]
+  }
+}

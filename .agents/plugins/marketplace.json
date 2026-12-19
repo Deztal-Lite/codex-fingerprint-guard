@@ -1,0 +1,20 @@
+{
+  "name": "codex-fingerprint-guard",
+  "interface": {
+    "displayName": "Codex Fingerprint Guard"
+  },
+  "plugins": [
+    {
+      "name": "codex-fingerprint-guard",
+      "source": {
+        "source": "local",
+        "path": "."
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

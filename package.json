@@ -1,0 +1,20 @@
+{
+  "name": "codex-fingerprint-guard",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A standalone Dubias model-fingerprint guard plugin for Codex",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "check": "node scripts/check.mjs",
+    "test": "node --test test/fingerprint.test.mjs test/connection.test.mjs"
+  },
+  "dependencies": {
+    "lmfpd-sdk": "^0.4.0",
+    "smol-toml": "^1.9.1",
+    "undici": "^8.14.1"
+  }
+}
