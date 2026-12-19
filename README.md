@@ -60,7 +60,7 @@
 不需要开启任何反向代理或本地端口。
 
 ```powershell
-git clone <你的仓库地址> codex-fingerprint-guard
+git clone https://github.com/Deztal-Lite/codex-fingerprint-guard.git
 cd codex-fingerprint-guard
 npm ci
 
