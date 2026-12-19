@@ -182,6 +182,7 @@ test('hook mismatch: blocks, repeats within TTL, "继续" overrides session', as
   assert.equal(first.decision, 'block');
   assert.match(first.reason, /指纹异常/);
   assert.match(first.reason, /继续/);
+  assert.equal(first.systemMessage, first.reason, 'blocked prompts also carry a visible systemMessage');
   assert.equal(d.calls, 1);
 
   const second = await handleUserPromptSubmit(prompt('换个问题'), { env, detector: d, now: 210000, connection: TEST_CONNECTION });
