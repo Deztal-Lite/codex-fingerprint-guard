@@ -5,7 +5,7 @@
 > 发消息前，先给模型做一次“指纹验真”。  
 > A quick model-fingerprint check before Codex answers.
 
-[GitHub](https://github.com/Deztal-Lite/codex-fingerprint-guard) · [v1.0.0 Release](https://github.com/Deztal-Lite/codex-fingerprint-guard/releases/tag/v1.0.0) · MIT
+[GitHub](https://github.com/Deztal-Lite/codex-fingerprint-guard) · [v1.0.1 Release](https://github.com/Deztal-Lite/codex-fingerprint-guard/releases/tag/v1.0.1) · MIT
 
 ---
 
@@ -13,10 +13,10 @@
 
 ### 这是什么
 
-它像一张模型“试纸”：在每个会话第一次发消息前，让当前模型快速写几串随机数，再把这些数字与 84 个候选模型的参考指纹比对。
+它像一张模型“试纸”：每次发消息前，让当前模型快速写几串随机数，再把这些数字与 84 个候选模型的参考指纹比对。**同一个对话中途换了路由，也会被下一条消息的检测发现。**
 
 - 当前模型是 `gpt-6.3-astra`，却高置信地“更像”别的模型 → **暂停这一轮**，展示候选模型排名。
-- 回复 `继续`（或 `continue`） → **放行整个会话**，之后不再拦截。
+- 回复 `继续`（或 `continue`） → **只放行这一条**；下一条消息仍会重新检测。
 - 正常匹配、结果不确定、网络错误或没登录 → **放行**，并给出简短提示。
 
 不修改你的 `model_provider`，也不保存聊天内容。
@@ -25,7 +25,7 @@
 
 **要求：** Node.js 22+；支持插件与 hooks 的 Codex 桌面版。已在 Windows + Codex `0.179.0-alpha.5.1` 实测。
 
-1. 在 [Releases](https://github.com/Deztal-Lite/codex-fingerprint-guard/releases/tag/v1.0.0) 下载 `codex-fingerprint-guard-1.0.0.zip` 并解压（zip 已包含依赖）。
+1. 在 [Releases](https://github.com/Deztal-Lite/codex-fingerprint-guard/releases/tag/v1.0.1) 下载 `codex-fingerprint-guard-1.0.1.zip` 并解压（zip 已包含依赖）。
 
    或者从源码安装：
 
@@ -47,8 +47,8 @@
 
 ### 用起来会怎样
 
-- 每个会话的第一次消息会多等约 20–60 秒，并额外消耗 3 次模型请求；结果默认缓存 60 分钟。
-- 被拦后回复「继续」即可放行当前会话；新开会话会重新检测。
+- **默认每条消息都会检测**：会多等约 20–60 秒，并额外消耗 3 次模型请求，换来的是同一会话中途换路由也能发现。
+- 被拦后回复「继续」只放行这一条；下一条消息仍会重新检测。如果想省时间和额度，可以设 `ttlMinutes` / `retrySeconds` 开启缓存（默认 `0` 表示不缓存）。
 - 拿不准时不拦；检测出错也不拦（fail-open），不会耽误工作。
 
 ### 指纹请求走哪里
@@ -82,8 +82,8 @@
   "mode": "block",
   "provider": "auto",
   "proxy": "auto",
-  "ttlMinutes": 60,
-  "retrySeconds": 300,
+  "ttlMinutes": 0,
+  "retrySeconds": 0,
   "models": ["gpt-6.3-astra"]
 }
 ```
@@ -92,6 +92,7 @@
 - `provider`：`auto` 跟随 Codex（默认）；`chatgpt` 强制用 ChatGPT 登录；`custom` 用 `baseUrl` + `apiKey` / `apiKeyEnv`。
 - `proxy`：`auto` 自动（环境变量 → 系统代理）；`direct` 不使用；也可填 `http://host:port`。
 - `models`：只检测这些模型；其他模型直接放行。
+- `ttlMinutes` / `retrySeconds`：默认 `0`，每条消息都重新检测；设为正数可分别缓存健康/异常结果（分钟）和未定/错误结果（秒）。
 - 其他：`count` / `parallel` 默认 3；`effort` 默认 `low`；`timeoutSeconds` 默认 240。
 - 常用环境变量：`CODEX_FP_DISABLE=1` 关闭、`CODEX_FP_MODE`、`CODEX_FP_PROVIDER`、`CODEX_FP_PROXY`、`CODEX_FP_AUTH_FILE`。
 - 快速关闭：设 `"enabled": false` 或 `CODEX_FP_DISABLE=1`。
@@ -107,7 +108,7 @@ node scripts\check.mjs --provider chatgpt --json
 
 ### 注意事项
 
-- **这是统计指纹，不是官方鉴定**，可能有误报。只有 3 个样本都有效、且 Top-1 ≥ 60% 或当前模型 < 10% 时才会拦。遇到误报，回复「继续」即可，或改成 `mode: "warn"`。
+- **这是统计指纹，不是官方鉴定**，可能有误报。只有 3 个样本都有效、且 Top-1 ≥ 60% 或当前模型 < 10% 时才会拦。遇到误报，回复「继续」放行这一条即可，或改成 `mode: "warn"`。
 - **隐私**：不保存 prompt、模型回复或 API key。状态文件只记录候选概率、样本数和时间；OAuth token 只在内存中使用，必要时刷新并写回 `~/.codex/auth.json`。
 - **数据**：离线快照 `data/lmfpd-data.bin` 约 12.4 MB，包含 84 个候选模型；来自 Dubias/lmfpd 公开数据。检测时只需要访问你的模型上游。
 - **平台**：安装脚本针对 Windows；其他平台可手动执行 `codex plugin marketplace add` 与 `codex plugin add`。
@@ -115,10 +116,10 @@ node scripts\check.mjs --provider chatgpt --json
 ### 开发
 
 ```powershell
-npm test        # 23 个离线测试
+npm test        # 25 个离线测试
 ```
 
-测试覆盖配置解析、OAuth 包装、401 刷新、指纹判定、缓存、TTL、继续放行和 fail-open。真实健康路径测试需要联网，会消耗 3 次模型请求。
+测试覆盖配置解析、OAuth 包装、401 刷新、指纹判定、逐条检测、可选 TTL 缓存、继续只放行本轮和 fail-open。真实健康路径测试需要联网，会消耗 3 次模型请求。
 
 ### 许可与来源
 
@@ -132,10 +133,10 @@ npm test        # 23 个离线测试
 
 ### What it is
 
-A “litmus test” for the model behind Codex. Before the first message of each session, the plugin asks the model to write a few random-number strings and compares them with reference fingerprints of 84 candidate models.
+A “litmus test” for the model behind Codex. Before every message, the plugin asks the model to write a few random-number strings and compares them with reference fingerprints of 84 candidate models. **A route change in the middle of the same conversation is caught by the next message's check.**
 
 - Current model is `gpt-6.3-astra`, but it confidently looks like another model → **pause this turn** and show the candidate ranking.
-- Reply `继续` (or `continue`) → **allow the whole session**; no more checks in that session.
+- Reply `继续` (or `continue`) → **allow only this prompt**; the next message is checked again.
 - Normal match, unclear result, network error, or missing login → **allow** with a short notice.
 
 Your `model_provider` is left untouched, and no chat content is stored.
@@ -144,7 +145,7 @@ Your `model_provider` is left untouched, and no chat content is stored.
 
 **Requirements:** Node.js 22+; a Codex desktop build that supports plugins and hooks. Tested on Windows with Codex `0.179.0-alpha.5.1`.
 
-1. Download `codex-fingerprint-guard-1.0.0.zip` from [Releases](https://github.com/Deztal-Lite/codex-fingerprint-guard/releases/tag/v1.0.0) and extract it (dependencies are included).
+1. Download `codex-fingerprint-guard-1.0.1.zip` from [Releases](https://github.com/Deztal-Lite/codex-fingerprint-guard/releases/tag/v1.0.1) and extract it (dependencies are included).
 
    Or install from source:
 
@@ -166,8 +167,8 @@ Your `model_provider` is left untouched, and no chat content is stored.
 
 ### What happens when you chat
 
-- The first message in each session waits roughly 20–60 seconds and consumes 3 extra model requests; results are cached for 60 minutes by default.
-- When blocked, reply 「继续」 to allow the current session. A new session is checked again.
+- **Every message is checked by default**: expect roughly 20–60 extra seconds and 3 extra model requests, so a mid-session route change cannot hide.
+- When blocked, reply 「继续」 to allow only that prompt; the next message is checked again. To save time and tokens, set `ttlMinutes` / `retrySeconds` to enable caching (default `0` = no cache).
 - Unclear results and detector errors are fail-open: the prompt is not blocked.
 
 ### Where fingerprint requests go
@@ -201,8 +202,8 @@ Settings file: `~/.codex/codex-fingerprint-guard/settings.json` (all defaults ap
   "mode": "block",
   "provider": "auto",
   "proxy": "auto",
-  "ttlMinutes": 60,
-  "retrySeconds": 300,
+  "ttlMinutes": 0,
+  "retrySeconds": 0,
   "models": ["gpt-6.3-astra"]
 }
 ```
@@ -211,6 +212,7 @@ Settings file: `~/.codex/codex-fingerprint-guard/settings.json` (all defaults ap
 - `provider`: `auto` follows Codex; `chatgpt` forces the ChatGPT login; `custom` uses `baseUrl` + `apiKey` / `apiKeyEnv`.
 - `proxy`: `auto` (environment → system proxy), `direct`, or `http://host:port`.
 - `models`: only check these models; other models are allowed immediately.
+- `ttlMinutes` / `retrySeconds`: default `0` checks every message; positive values cache healthy/mismatch results (minutes) and inconclusive/error results (seconds).
 - Other fields: `count` / `parallel` default to 3; `effort` defaults to `low`; `timeoutSeconds` defaults to 240.
 - Common environment overrides: `CODEX_FP_DISABLE=1`, `CODEX_FP_MODE`, `CODEX_FP_PROVIDER`, `CODEX_FP_PROXY`, `CODEX_FP_AUTH_FILE`.
 - To disable quickly: set `"enabled": false` or `CODEX_FP_DISABLE=1`.
@@ -226,7 +228,7 @@ Exit codes: `0` pass; `2` mismatch; `1` unclear or error. The result is saved to
 
 ### Notes and safety
 
-- **This is a statistical fingerprint, not an official model attestation.** False positives are possible. A block requires 3 valid samples and either Top-1 ≥ 60% or the current model's probability < 10%. If it flags a normal answer, reply 「继续」 or switch to `mode: "warn"`.
+- **This is a statistical fingerprint, not an official model attestation.** False positives are possible. A block requires 3 valid samples and either Top-1 ≥ 60% or the current model's probability < 10%. If it flags a normal answer, reply 「继续」 to allow just that prompt, or switch to `mode: "warn"`.
 - **Privacy:** prompts, replies, and API keys are never stored. State files only contain candidate probabilities, sample counts, and timestamps. OAuth tokens are used only in memory and, when needed, refreshed and written back to `~/.codex/auth.json`.
 - **Data:** the offline snapshot `data/lmfpd-data.bin` is about 12.4 MB and covers 84 candidate models. It comes from the public Dubias/lmfpd data; detection only needs access to your model upstream.
 - **Platform:** the install script targets Windows. On other platforms, run `codex plugin marketplace add` and `codex plugin add` manually.
@@ -234,10 +236,10 @@ Exit codes: `0` pass; `2` mismatch; `1` unclear or error. The result is saved to
 ### Development
 
 ```powershell
-npm test        # 23 offline tests
+npm test        # 25 offline tests
 ```
 
-The tests cover config resolution, OAuth wrapping, 401 refresh, fingerprint verdicts, caching, TTL, “continue” overrides, and fail-open behavior. A live healthy-path test uses the network and consumes 3 model requests.
+The tests cover config resolution, OAuth wrapping, 401 refresh, fingerprint verdicts, per-message checks, optional TTL caching, per-prompt “continue” overrides, and fail-open behavior. A live healthy-path test uses the network and consumes 3 model requests.
 
 ### License & credits
 

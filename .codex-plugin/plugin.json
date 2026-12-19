@@ -1,6 +1,6 @@
 {
   "name": "codex-fingerprint-guard",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "不依赖反代：直接沿用 Codex 的登录或自定义模型提供方，用 Dubias 指纹判断当前回答是否真的来自 gpt-6.3-astra。",
   "author": {
     "name": "Codex Fingerprint Guard contributors"
@@ -34,8 +34,8 @@
   },
   "interface": {
     "displayName": "Codex Fingerprint Guard",
-    "shortDescription": "发消息前做一次模型指纹，识别 gpt-6.3-astra 是否被降智。",
-    "longDescription": "在 Codex 提交消息前，直接用你现有的 Codex ChatGPT 登录或自定义模型提供方并发请求 3 个 Dubias 开放式模型指纹样本，判断当前响应是否真的来自 gpt-6.3-astra。高置信匹配其他候选时暂停本轮，并显示候选排名；只回复“继续”即可在本会话放行。支持只警告模式、TTL 缓存、手动检查脚本与可调设置。",
+    "shortDescription": "每次发消息前做一次模型指纹，识别 gpt-6.3-astra 是否被降智。",
+    "longDescription": "在 Codex 每次提交消息前，直接用你现有的 Codex ChatGPT 登录或自定义模型提供方并发请求 3 个 Dubias 开放式模型指纹样本，判断当前响应是否真的来自 gpt-6.3-astra。高置信匹配其他候选时暂停本轮，并显示候选排名；只回复“继续”仅放行这一条，下一条消息会重新检测。支持只警告模式、可选 TTL 缓存、手动检查脚本与可调设置。",
     "developerName": "Codex Fingerprint Guard contributors",
     "category": "Productivity",
     "capabilities": [

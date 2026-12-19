@@ -1,6 +1,6 @@
 {
   "name": "codex-fingerprint-guard",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
   "description": "A standalone Dubias model-fingerprint guard plugin for Codex",

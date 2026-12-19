@@ -155,7 +155,7 @@ test('isContinueWord only accepts a bare override word', () => {
   assert.equal(isContinueWord('/continue', {}), true);
 });
 
-test('hook healthy: warns once, then silently caches within TTL', async (t) => {
+test('hook healthy: checks every prompt by default', async (t) => {
   const { env } = tempEnv(t);
   const d = fakeDetector(detection());
   const first = await handleUserPromptSubmit(prompt('你好'), { env, detector: d, now: 100000, connection: TEST_CONNECTION });
@@ -163,6 +163,19 @@ test('hook healthy: warns once, then silently caches within TTL', async (t) => {
   assert.equal(first.decision, undefined);
   assert.equal(d.calls, 1);
   assert.equal(readState('test-session', env).lastCheck.status, 'healthy');
+
+  const second = await handleUserPromptSubmit(prompt('再问一句'), { env, detector: d, now: 110000, connection: TEST_CONNECTION });
+  assert.match(second.systemMessage, /指纹通过/);
+  assert.equal(d.calls, 2, 'each prompt is checked when no TTL is configured');
+});
+
+test('hook optional TTL cache: healthy results can be reused when configured', async (t) => {
+  const { env } = tempEnv(t);
+  fs.writeFileSync(settingsPath(env), JSON.stringify({ ttlMinutes: 60, retrySeconds: 300 }));
+  const d = fakeDetector(detection());
+  const first = await handleUserPromptSubmit(prompt('你好'), { env, detector: d, now: 100000, connection: TEST_CONNECTION });
+  assert.match(first.systemMessage, /指纹通过/);
+  assert.equal(d.calls, 1);
 
   const second = await handleUserPromptSubmit(prompt('再问一句'), { env, detector: d, now: 110000, connection: TEST_CONNECTION });
   assert.deepEqual(second, {});
@@ -175,7 +188,7 @@ test('hook healthy: warns once, then silently caches within TTL', async (t) => {
   assert.equal(d.calls, 2);
 });
 
-test('hook mismatch: blocks, repeats within TTL, "继续" overrides session', async (t) => {
+test('hook mismatch: blocks every prompt by default and 继续 unlocks only that prompt', async (t) => {
   const { env } = tempEnv(t);
   const d = fakeDetector(detection({ prediction: OTHER, probability: 0.98 }));
   const first = await handleUserPromptSubmit(prompt('改一下文件'), { env, detector: d, now: 200000, connection: TEST_CONNECTION });
@@ -187,17 +200,40 @@ test('hook mismatch: blocks, repeats within TTL, "继续" overrides session', as
 
   const second = await handleUserPromptSubmit(prompt('换个问题'), { env, detector: d, now: 210000, connection: TEST_CONNECTION });
   assert.equal(second.decision, 'block');
-  assert.equal(d.calls, 1, 'cached mismatch should be reused within TTL');
+  assert.equal(d.calls, 2, 'mismatch is rechecked on every prompt by default');
 
   const override = await handleUserPromptSubmit(prompt('继续'), { env, detector: d, now: 220000, connection: TEST_CONNECTION });
   assert.match(override.systemMessage, /放行/);
+  assert.match(override.systemMessage, /下一条消息会重新检测/);
   assert.equal(override.decision, undefined);
   assert.ok(readState('test-session', env).approvedAtMs);
+  assert.equal(d.calls, 2);
+
+  const afterOverride = await handleUserPromptSubmit(prompt('继续干活'), { env, detector: d, now: 230000, connection: TEST_CONNECTION });
+  assert.equal(afterOverride.decision, 'block');
+  assert.equal(d.calls, 3, 'the next prompt is checked again after an override');
+  assert.equal(readState('test-session', env).approvedAtMs, null);
+});
+
+test('hook optional TTL cache: cached mismatch is reused within TTL and 继续 unlocks only the next prompt', async (t) => {
+  const { env } = tempEnv(t);
+  fs.writeFileSync(settingsPath(env), JSON.stringify({ ttlMinutes: 60, retrySeconds: 300 }));
+  const d = fakeDetector(detection({ prediction: OTHER, probability: 0.98 }));
+  const first = await handleUserPromptSubmit(prompt('改一下文件'), { env, detector: d, now: 200000, connection: TEST_CONNECTION });
+  assert.equal(first.decision, 'block');
+  assert.equal(d.calls, 1);
+
+  const second = await handleUserPromptSubmit(prompt('换个问题'), { env, detector: d, now: 210000, connection: TEST_CONNECTION });
+  assert.equal(second.decision, 'block');
+  assert.equal(d.calls, 1, 'TTL cache reuses the mismatch when explicitly configured');
+
+  const override = await handleUserPromptSubmit(prompt('继续'), { env, detector: d, now: 220000, connection: TEST_CONNECTION });
+  assert.match(override.systemMessage, /放行/);
   assert.equal(d.calls, 1);
 
   const afterOverride = await handleUserPromptSubmit(prompt('继续干活'), { env, detector: d, now: 230000, connection: TEST_CONNECTION });
-  assert.deepEqual(afterOverride, {});
-  assert.equal(d.calls, 1, 'approved session is not checked again');
+  assert.equal(afterOverride.decision, 'block');
+  assert.equal(d.calls, 2, 'the next prompt is checked even when TTL caching is enabled');
 });
 
 test('hook mode=warn: mismatch warns but does not block', async (t) => {
@@ -209,12 +245,12 @@ test('hook mode=warn: mismatch warns but does not block', async (t) => {
   assert.match(result.systemMessage, /仅警告/);
   assert.equal(d.calls, 1);
   const again = await handleUserPromptSubmit(prompt('再发一句'), { env, detector: d, now: 310000, connection: TEST_CONNECTION });
-  assert.deepEqual(again, {});
-  assert.equal(d.calls, 1, 'warn-mode mismatch stays cached without blocking');
+  assert.match(again.systemMessage, /仅警告/);
+  assert.equal(d.calls, 2, 'warn-mode still rechecks every prompt by default');
   assert.ok(fs.existsSync(path.join(dir, 'test-session.json')));
 });
 
-test('hook fail-open: detector errors and retry after retrySeconds', async (t) => {
+test('hook fail-open: detector errors are allowed and retried on the next prompt', async (t) => {
   const { env } = tempEnv(t);
   const d = fakeDetector(detection({ analysis: null, error: 'network down' }));
   const first = await handleUserPromptSubmit(prompt('你好'), { env, detector: d, now: 400000, connection: TEST_CONNECTION });
@@ -223,12 +259,12 @@ test('hook fail-open: detector errors and retry after retrySeconds', async (t) =
   assert.equal(readState('test-session', env).lastCheck.status, 'error');
 
   const withinRetry = await handleUserPromptSubmit(prompt('再试'), { env, detector: d, now: 410000, connection: TEST_CONNECTION });
-  assert.deepEqual(withinRetry, {});
-  assert.equal(d.calls, 1);
+  assert.match(withinRetry.systemMessage, /已放行/);
+  assert.equal(d.calls, 2);
 
   const afterRetry = await handleUserPromptSubmit(prompt('五分钟后'), { env, detector: d, now: 400000 + 300_001, connection: TEST_CONNECTION });
   assert.match(afterRetry.systemMessage, /已放行/);
-  assert.equal(d.calls, 2);
+  assert.equal(d.calls, 3);
 });
 
 test('hook skips models outside settings.models and respects disable switch', async (t) => {
