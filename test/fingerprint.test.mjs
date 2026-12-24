@@ -1,18 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import fsPromises from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 
 import {
   classifyDetection,
+  dataCachePath,
   getDetector,
   isContinueWord,
   runFingerprint,
 } from '../lib/core.mjs';
+import {
+  DATA_REFRESH_INTERVAL_MS,
+  SDK_CACHE_TTL_SECONDS,
+  isNewerBuiltAt,
+  lastCheckPath,
+  loadDetectorWithAutoUpdate,
+} from '../lib/data-update.mjs';
 import { handleUserPromptSubmit } from '../lib/hook-runner.mjs';
-import { readState, settingsPath } from '../lib/state.mjs';
+import { readSettings, readState, settingsPath } from '../lib/state.mjs';
 
 const EXPECTED = 'gpt-6.3-astra';
 const OTHER = 'gpt-5.6-luna';
@@ -81,7 +90,7 @@ function tempEnv(t) {
     'CODEX_FP_DISABLE', 'CODEX_FP_MODE', 'CODEX_FP_TTL_MINUTES', 'CODEX_FP_RETRY_SECONDS',
     'CODEX_FP_TIMEOUT_SECONDS', 'CODEX_FP_EFFORT', 'CODEX_FP_COUNT', 'CODEX_FP_PARALLEL',
     'CODEX_FP_MODELS', 'CODEX_FP_PROVIDER', 'CODEX_FP_BASE_URL', 'CODEX_FP_API_KEY',
-    'CODEX_FP_API_KEY_ENV', 'CODEX_FP_AUTH_FILE', 'CODEX_FP_PROXY',
+    'CODEX_FP_API_KEY_ENV', 'CODEX_FP_AUTH_FILE', 'CODEX_FP_PROXY', 'CODEX_FP_AUTO_UPDATE',
   ]) delete env[name];
   return { dir, env };
 }
@@ -97,11 +106,334 @@ function prompt(promptText, overrides = {}) {
 }
 
 test('bundled Dubias reference bank loads offline', async () => {
-  const d = await getDetector();
+  const d = await getDetector({ cache: dataCachePath(), ttl: SDK_CACHE_TTL_SECONDS });
   assert.equal(d.builtAt, '2026-12-18T17:45:14.810Z');
   assert.equal(typeof d.detect, 'function');
 });
 
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+
+function tempCache(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gpt-relay-fp-cache-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return path.join(dir, 'lmfpd-data.bin');
+}
+
+function markChecked(cache, when) {
+  fs.writeFileSync(lastCheckPath(cache), '');
+  fs.utimesSync(lastCheckPath(cache), when, when);
+}
+
+function makeCacheBytes(label, { badHash = false } = {}) {
+  const detector = Buffer.from(label, 'utf8');
+  const digest = createHash('sha256').update(detector).digest('hex');
+  const bundle = Buffer.from(JSON.stringify({
+    schema: 'lmfpd-data-v1',
+    detector_schema: 'shared-detector-v2',
+    models: [{ id: 'unit-test-model' }],
+    files: {
+      'shared_detector.bin': {
+        sha256: badHash ? '0'.repeat(64) : digest,
+      },
+    },
+  }), 'utf8');
+  const length = Buffer.alloc(4);
+  length.writeUInt32LE(bundle.length, 0);
+  return Buffer.concat([length, bundle, detector]);
+}
+
+function isRemoteSource(options) {
+  return Array.isArray(options.source) && options.source.length > 0;
+}
+
+test('auto-update: disabled by default loads the offline cache without stat or source', async (t) => {
+  const cache = tempCache(t);
+  fs.writeFileSync(cache, 'offline-snapshot');
+  const oldTime = new Date('2020-01-01T00:00:00.000Z');
+  fs.utimesSync(cache, oldTime, oldTime);
+  const originalMtime = fs.statSync(cache).mtimeMs;
+  const originalStat = fsPromises.stat;
+  let statCalls = 0;
+  fsPromises.stat = async (...args) => {
+    statCalls += 1;
+    return originalStat(...args);
+  };
+  try {
+    for (const enabledOptions of [{}, { enabled: false }]) {
+      const calls = [];
+      const load = async (options) => {
+        calls.push(options);
+        return { builtAt: '2026-12-18T17:45:14.810Z' };
+      };
+      const detector = await loadDetectorWithAutoUpdate({
+        cache,
+        now: oldTime.getTime() + 30 * ONE_DAY_MS,
+        refreshIntervalMs: DATA_REFRESH_INTERVAL_MS,
+        load,
+        ...enabledOptions,
+      });
+      assert.equal(detector.builtAt, '2026-12-18T17:45:14.810Z');
+      assert.equal(calls.length, 1);
+      assert.deepEqual(calls[0], { source: [], cache, ttl: SDK_CACHE_TTL_SECONDS });
+    }
+  } finally {
+    fsPromises.stat = originalStat;
+  }
+  assert.equal(statCalls, 0);
+  assert.equal(fs.readFileSync(cache, 'utf8'), 'offline-snapshot');
+  assert.equal(fs.statSync(cache).mtimeMs, originalMtime);
+});
+
+test('auto-update: disabled never falls back to an update source when local cache fails', async (t) => {
+  const cache = tempCache(t);
+  const calls = [];
+  const load = async (options) => {
+    calls.push(options);
+    if (isRemoteSource(options)) throw new Error('network must not be used');
+    throw new Error('local cache missing');
+  };
+  await assert.rejects(
+    loadDetectorWithAutoUpdate({ cache, enabled: false, load }),
+    /local cache missing/,
+  );
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].source, []);
+});
+
+test('readSettings: autoUpdateData defaults off, accepts booleans, and rejects invalid values', (t) => {
+  const { env } = tempEnv(t);
+  assert.equal(readSettings(env).autoUpdateData, false);
+
+  fs.writeFileSync(settingsPath(env), JSON.stringify({ autoUpdateData: true }));
+  assert.equal(readSettings(env).autoUpdateData, true);
+
+  fs.writeFileSync(settingsPath(env), JSON.stringify({ autoUpdateData: 'not-a-boolean' }));
+  assert.equal(readSettings(env).autoUpdateData, false);
+});
+
+test('readSettings: CODEX_FP_AUTO_UPDATE overrides settings only when valid', (t) => {
+  const { env } = tempEnv(t);
+  fs.writeFileSync(settingsPath(env), JSON.stringify({ autoUpdateData: false }));
+  assert.equal(readSettings({ ...env, CODEX_FP_AUTO_UPDATE: '1' }).autoUpdateData, true);
+
+  fs.writeFileSync(settingsPath(env), JSON.stringify({ autoUpdateData: true }));
+  assert.equal(readSettings({ ...env, CODEX_FP_AUTO_UPDATE: '0' }).autoUpdateData, false);
+  assert.equal(readSettings({ ...env, CODEX_FP_AUTO_UPDATE: 'maybe' }).autoUpdateData, true);
+
+  fs.writeFileSync(settingsPath(env), JSON.stringify({ autoUpdateData: false }));
+  assert.equal(readSettings({ ...env, CODEX_FP_AUTO_UPDATE: 'maybe' }).autoUpdateData, false);
+});
+
+test('auto-update: builtAt comparison rejects invalid fresh timestamps and accepts recovery from invalid current', () => {
+  assert.equal(isNewerBuiltAt('2026-12-22T07:32:45.044Z', '2026-12-18T17:45:14.810Z'), true);
+  assert.equal(isNewerBuiltAt('bad', '2026-12-18T17:45:14.810Z'), false);
+  assert.equal(isNewerBuiltAt('2026-12-22T07:32:45.044Z', 'bad'), true);
+});
+
+test('auto-update: fresh check stamp skips the public data hosts', async (t) => {
+  const cache = tempCache(t);
+  fs.writeFileSync(cache, 'old-cache');
+  const checkedAt = new Date('2026-12-24T00:00:00.000Z');
+  markChecked(cache, checkedAt);
+  const calls = [];
+  const load = async (options) => {
+    calls.push(options);
+    return { builtAt: '2026-12-18T17:45:14.810Z' };
+  };
+  const detector = await loadDetectorWithAutoUpdate({
+    cache,
+    enabled: true,
+    now: checkedAt.getTime() + 60 * 60 * 1000,
+    refreshIntervalMs: DATA_REFRESH_INTERVAL_MS,
+    load,
+  });
+  assert.equal(detector.builtAt, '2026-12-18T17:45:14.810Z');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], { source: [], cache, ttl: SDK_CACHE_TTL_SECONDS });
+});
+
+test('auto-update: first enabled detection checks immediately when no stamp exists', async (t) => {
+  const cache = tempCache(t);
+  fs.writeFileSync(cache, 'freshly-installed');
+  const now = Date.now();
+  const downloaded = makeCacheBytes('first-check');
+  let remoteCalls = 0;
+  const load = async (options) => {
+    if (isRemoteSource(options)) {
+      remoteCalls += 1;
+      fs.writeFileSync(options.cache, downloaded);
+      return { builtAt: '2026-12-22T07:32:45.044Z' };
+    }
+    return { builtAt: '2026-12-18T17:45:14.810Z' };
+  };
+  const detector = await loadDetectorWithAutoUpdate({
+    cache,
+    enabled: true,
+    now,
+    refreshIntervalMs: DATA_REFRESH_INTERVAL_MS,
+    load,
+  });
+  assert.equal(detector.builtAt, '2026-12-22T07:32:45.044Z');
+  assert.equal(remoteCalls, 1);
+  assert.deepEqual(fs.readFileSync(cache), downloaded);
+  assert.ok(Math.abs(fs.statSync(lastCheckPath(cache)).mtimeMs - now) < 100);
+});
+
+test('auto-update: stale check stamp replaces atomically with a newer valid upstream snapshot', async (t) => {
+  const cache = tempCache(t);
+  fs.writeFileSync(cache, 'old-binary');
+  const startedAt = new Date('2026-12-20T00:00:00.000Z');
+  markChecked(cache, startedAt);
+  const now = startedAt.getTime() + ONE_DAY_MS + 60 * 1000;
+  const calls = [];
+  const downloaded = makeCacheBytes('new-binary');
+  let stagingPath = '';
+  const load = async (options) => {
+    calls.push(options);
+    if (isRemoteSource(options)) {
+      stagingPath = options.cache;
+      fs.writeFileSync(options.cache, downloaded);
+      return { builtAt: '2026-12-22T07:32:45.044Z' };
+    }
+    return { builtAt: '2026-12-18T17:45:14.810Z' };
+  };
+  const detector = await loadDetectorWithAutoUpdate({
+    cache,
+    enabled: true,
+    now,
+    refreshIntervalMs: DATA_REFRESH_INTERVAL_MS,
+    load,
+  });
+  assert.equal(detector.builtAt, '2026-12-22T07:32:45.044Z');
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[0].source, []);
+  assert.equal(calls[1].source[0], 'https://lm.ikale.io/data/');
+  assert.ok(calls[1].cache.startsWith(`${cache}.update-`));
+  assert.deepEqual(calls[2].source, []);
+  assert.notEqual(stagingPath, cache);
+  assert.equal(fs.existsSync(stagingPath), false);
+  assert.deepEqual(fs.readFileSync(cache), downloaded);
+  assert.ok(Math.abs(fs.statSync(lastCheckPath(cache)).mtimeMs - now) < 100);
+});
+
+test('auto-update: an older mirror snapshot never downgrades the bundled cache', async (t) => {
+  const cache = tempCache(t);
+  fs.writeFileSync(cache, 'bundled-newer');
+  const oldTime = new Date('2026-12-10T00:00:00.000Z');
+  markChecked(cache, oldTime);
+  const now = oldTime.getTime() + 2 * ONE_DAY_MS;
+  let stagingPath = '';
+  const load = async (options) => {
+    if (isRemoteSource(options)) {
+      stagingPath = options.cache;
+      fs.writeFileSync(options.cache, makeCacheBytes('mirror-older'));
+      return { builtAt: '2026-11-12T18:48:30.723628+00:00' };
+    }
+    return { builtAt: '2026-12-18T17:45:14.810Z' };
+  };
+  const detector = await loadDetectorWithAutoUpdate({
+    cache,
+    enabled: true,
+    now,
+    refreshIntervalMs: DATA_REFRESH_INTERVAL_MS,
+    load,
+  });
+  assert.equal(detector.builtAt, '2026-12-18T17:45:14.810Z');
+  assert.equal(fs.existsSync(stagingPath), false);
+  assert.equal(fs.readFileSync(cache, 'utf8'), 'bundled-newer');
+  assert.ok(Math.abs(fs.statSync(lastCheckPath(cache)).mtimeMs - now) < 100);
+});
+
+test('auto-update: checksum mismatch keeps the old cache and backs off', async (t) => {
+  const cache = tempCache(t);
+  fs.writeFileSync(cache, 'known-good');
+  const oldTime = new Date('2026-12-10T00:00:00.000Z');
+  markChecked(cache, oldTime);
+  const now = oldTime.getTime() + 2 * ONE_DAY_MS;
+  const load = async (options) => {
+    if (isRemoteSource(options)) {
+      fs.writeFileSync(options.cache, makeCacheBytes('tampered', { badHash: true }));
+      return { builtAt: '2026-12-22T07:32:45.044Z' };
+    }
+    return { builtAt: '2026-12-18T17:45:14.810Z' };
+  };
+  const detector = await loadDetectorWithAutoUpdate({
+    cache,
+    enabled: true,
+    now,
+    refreshIntervalMs: DATA_REFRESH_INTERVAL_MS,
+    load,
+  });
+  assert.equal(detector.builtAt, '2026-12-18T17:45:14.810Z');
+  assert.equal(fs.readFileSync(cache, 'utf8'), 'known-good');
+  assert.ok(Math.abs(fs.statSync(lastCheckPath(cache)).mtimeMs - now) < 100);
+});
+
+test('auto-update: a failed check keeps the old cache and backs off', async (t) => {
+  const cache = tempCache(t);
+  fs.writeFileSync(cache, 'old-working');
+  const oldTime = new Date('2026-12-10T00:00:00.000Z');
+  markChecked(cache, oldTime);
+  const now = oldTime.getTime() + 2 * ONE_DAY_MS;
+  const calls = [];
+  const load = async (options) => {
+    calls.push(options);
+    if (isRemoteSource(options)) throw new Error('offline');
+    return { builtAt: '2026-12-18T17:45:14.810Z' };
+  };
+  const detector = await loadDetectorWithAutoUpdate({
+    cache,
+    enabled: true,
+    now,
+    refreshIntervalMs: DATA_REFRESH_INTERVAL_MS,
+    load,
+  });
+  assert.equal(detector.builtAt, '2026-12-18T17:45:14.810Z');
+  assert.equal(fs.readFileSync(cache, 'utf8'), 'old-working');
+  assert.equal(calls.filter(isRemoteSource).length, 1);
+  assert.ok(Math.abs(fs.statSync(lastCheckPath(cache)).mtimeMs - now) < 100);
+
+  const afterFirst = calls.length;
+  await loadDetectorWithAutoUpdate({
+    cache,
+    enabled: true,
+    now: now + 60 * 60 * 1000,
+    refreshIntervalMs: DATA_REFRESH_INTERVAL_MS,
+    load,
+  });
+  assert.equal(calls.length, afterFirst + 1);
+  assert.equal(calls.filter(isRemoteSource).length, 1);
+});
+
+test('auto-update: a missing cache is downloaded via staging and verified before install', async (t) => {
+  const cache = tempCache(t);
+  const calls = [];
+  const downloaded = makeCacheBytes('downloaded');
+  const load = async (options) => {
+    calls.push(options);
+    if (isRemoteSource(options)) {
+      fs.writeFileSync(options.cache, downloaded);
+      return { builtAt: '2026-12-22T07:32:45.044Z' };
+    }
+    if (!fs.existsSync(options.cache)) throw new Error('missing local cache');
+    return { builtAt: '2026-12-18T17:45:14.810Z' };
+  };
+  const now = Date.now();
+  const detector = await loadDetectorWithAutoUpdate({
+    cache,
+    enabled: true,
+    now,
+    refreshIntervalMs: DATA_REFRESH_INTERVAL_MS,
+    load,
+  });
+  assert.equal(detector.builtAt, '2026-12-22T07:32:45.044Z');
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[0].source, []);
+  assert.equal(calls[1].source[0], 'https://lm.ikale.io/data/');
+  assert.deepEqual(calls[2].source, []);
+  assert.deepEqual(fs.readFileSync(cache), downloaded);
+  assert.ok(Math.abs(fs.statSync(lastCheckPath(cache)).mtimeMs - now) < 100);
+});
 test('classifyDetection: healthy top-1 expected', () => {
   const c = classifyDetection(detection(), EXPECTED);
   assert.equal(c.status, 'healthy');

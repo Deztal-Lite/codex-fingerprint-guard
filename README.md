@@ -13,7 +13,7 @@
 
 ### 这是什么
 
-它像一张模型“试纸”：每次发消息前，让当前模型快速写几串随机数，再把这些数字与 84 个候选模型的参考指纹比对。**同一个对话中途换了路由，也会被下一条消息的检测发现。**
+它像一张模型“试纸”：每次发消息前，让当前模型快速写几串随机数，再把这些数字与参考库中的候选模型指纹比对（随包快照目前覆盖 84 个候选模型）。**同一个对话中途换了路由，也会被下一条消息的检测发现。**
 
 - 当前模型是 `gpt-6.3-astra`，却高置信地“更像”别的模型 → **暂停这一轮**，展示候选模型排名。
 - 回复 `继续`（或 `continue`） → **只放行这一条**；下一条消息仍会重新检测。
@@ -64,7 +64,7 @@
 
 ### 支持哪些模型
 
-默认只检测 `gpt-6.3-astra`，由 `settings.json` 的 `models` 控制。参考库包含 **84 个候选模型**，覆盖 GPT、Claude、Gemini、DeepSeek 等系列，例如 `gpt-6.2-astra`、`gpt-6-astra`、`gpt-6.1-terra`、`gpt-6-sol`。
+默认只检测 `gpt-6.3-astra`，由 `settings.json` 的 `models` 控制。随包快照包含 **84 个候选模型**，覆盖 GPT、Claude、Gemini、DeepSeek 等系列，例如 `gpt-6.2-astra`、`gpt-6-astra`、`gpt-6.1-terra`、`gpt-6-sol`。
 
 ```json
 { "models": ["gpt-6.3-astra", "gpt-6.2-astra"] }
@@ -84,6 +84,7 @@
   "proxy": "auto",
   "ttlMinutes": 0,
   "retrySeconds": 0,
+  "autoUpdateData": false,
   "models": ["gpt-6.3-astra"]
 }
 ```
@@ -93,6 +94,7 @@
 - `proxy`：`auto` 自动（环境变量 → 系统代理）；`direct` 不使用；也可填 `http://host:port`。
 - `models`：只检测这些模型；其他模型直接放行。
 - `ttlMinutes` / `retrySeconds`：默认 `0`，每条消息都重新检测；设为正数可分别缓存健康/异常结果（分钟）和未定/错误结果（秒）。
+- `autoUpdateData`：默认 `false`，只读取本地缓存，不访问参考数据源；设为 `true` 后，首次下一次实际检测会立即检查参考库，之后每 24 小时最多检查一次（可用 `CODEX_FP_AUTO_UPDATE` 覆盖）。第一版没有手动立即更新入口。
 - 其他：`count` / `parallel` 默认 3；`effort` 默认 `low`；`timeoutSeconds` 默认 240。
 - 常用环境变量：`CODEX_FP_DISABLE=1` 关闭、`CODEX_FP_MODE`、`CODEX_FP_PROVIDER`、`CODEX_FP_PROXY`、`CODEX_FP_AUTH_FILE`。
 - 快速关闭：设 `"enabled": false` 或 `CODEX_FP_DISABLE=1`。
@@ -110,16 +112,16 @@ node scripts\check.mjs --provider chatgpt --json
 
 - **这是统计指纹，不是官方鉴定**，可能有误报。只有 3 个样本都有效、且 Top-1 ≥ 60% 或当前模型 < 10% 时才会拦。遇到误报，回复「继续」放行这一条即可，或改成 `mode: "warn"`。
 - **隐私**：不保存 prompt、模型回复或 API key。状态文件只记录候选概率、样本数和时间；OAuth token 只在内存中使用，必要时刷新并写回 `~/.codex/auth.json`。
-- **数据**：离线快照 `data/lmfpd-data.bin` 约 12.4 MB，包含 84 个候选模型；来自 Dubias/lmfpd 公开数据。检测时只需要访问你的模型上游。
+- **数据**：随包附带 `data/lmfpd-data.bin` 离线快照（约 12.4 MB，来自 Dubias/lmfpd 公开数据）。自动更新默认关闭；开启后首次下一次实际检测会立即检查，之后每 24 小时最多检查一次参考库，由 `lmfpd-sdk` 依次尝试更新源 `https://lm.ikale.io/data/` 和备用源 `https://cdn.jsdmirror.com/npm/lmfpd-data@latest/`。只有下载、SDK 校验并通过缓存内记录的 SHA-256 内容校验，且上游 `builtAt` 更新时才原子替换缓存；下载失败、校验失败或镜像数据较旧时保留现有快照，不影响正常检测，并延后 24 小时再试。缓存默认位于安装插件目录下的 `data/lmfpd-data.bin`，同目录下的 `lmfpd-data.bin.last-check` 记录上次检查尝试时间；可用 `CODEX_FP_DATA_CACHE` 覆盖缓存路径（此时时间戳文件为 `<缓存路径>.last-check`）。数据检查不发送 API Key、提示词或模型回复，但可能向所访问的数据源暴露 IP（可能访问备用源，因此不承诺每天只暴露一次 IP）。
 - **平台**：安装脚本针对 Windows；其他平台可手动执行 `codex plugin marketplace add` 与 `codex plugin add`。
 
 ### 开发
 
 ```powershell
-npm test        # 25 个离线测试
+npm test        # 37 个离线测试
 ```
 
-测试覆盖配置解析、OAuth 包装、401 刷新、指纹判定、逐条检测、可选 TTL 缓存、继续只放行本轮和 fail-open。真实健康路径测试需要联网，会消耗 3 次模型请求。
+测试覆盖配置解析、OAuth 包装、401 刷新、指纹判定、逐条检测、可选 TTL 缓存、参考库自动更新与离线回退、继续只放行本轮和 fail-open。真实健康路径测试需要联网，会消耗 3 次模型请求。
 
 ### 许可与来源
 
@@ -133,7 +135,7 @@ npm test        # 25 个离线测试
 
 ### What it is
 
-A “litmus test” for the model behind Codex. Before every message, the plugin asks the model to write a few random-number strings and compares them with reference fingerprints of 84 candidate models. **A route change in the middle of the same conversation is caught by the next message's check.**
+A “litmus test” for the model behind Codex. Before every message, the plugin asks the model to write a few random-number strings and compares them with the reference bank (the bundled snapshot currently covers 84 candidate models). **A route change in the middle of the same conversation is caught by the next message's check.**
 
 - Current model is `gpt-6.3-astra`, but it confidently looks like another model → **pause this turn** and show the candidate ranking.
 - Reply `继续` (or `continue`) → **allow only this prompt**; the next message is checked again.
@@ -184,7 +186,7 @@ Fingerprint requests go only to the same upstream configured for your Codex. To 
 
 ### Supported models
 
-By default the guard checks only `gpt-6.3-astra`, controlled by `models` in `settings.json`. The reference bank contains **84 candidate models** across GPT, Claude, Gemini, DeepSeek, and more — e.g. `gpt-6.2-astra`, `gpt-6-astra`, `gpt-6.1-terra`, `gpt-6-sol`.
+By default the guard checks only `gpt-6.3-astra`, controlled by `models` in `settings.json`. The bundled snapshot contains **84 candidate models** across GPT, Claude, Gemini, DeepSeek, and more — e.g. `gpt-6.2-astra`, `gpt-6-astra`, `gpt-6.1-terra`, `gpt-6-sol`.
 
 ```json
 { "models": ["gpt-6.3-astra", "gpt-6.2-astra"] }
@@ -204,6 +206,7 @@ Settings file: `~/.codex/codex-fingerprint-guard/settings.json` (all defaults ap
   "proxy": "auto",
   "ttlMinutes": 0,
   "retrySeconds": 0,
+  "autoUpdateData": false,
   "models": ["gpt-6.3-astra"]
 }
 ```
@@ -213,6 +216,7 @@ Settings file: `~/.codex/codex-fingerprint-guard/settings.json` (all defaults ap
 - `proxy`: `auto` (environment → system proxy), `direct`, or `http://host:port`.
 - `models`: only check these models; other models are allowed immediately.
 - `ttlMinutes` / `retrySeconds`: default `0` checks every message; positive values cache healthy/mismatch results (minutes) and inconclusive/error results (seconds).
+- `autoUpdateData`: defaults to `false`, which only reads the local cache and does not contact reference-data hosts; when `true`, the first actual detection after opting in checks immediately, then checks are limited to at most once every 24 hours (`CODEX_FP_AUTO_UPDATE` can override it). There is no manual update-now control in the first version.
 - Other fields: `count` / `parallel` default to 3; `effort` defaults to `low`; `timeoutSeconds` defaults to 240.
 - Common environment overrides: `CODEX_FP_DISABLE=1`, `CODEX_FP_MODE`, `CODEX_FP_PROVIDER`, `CODEX_FP_PROXY`, `CODEX_FP_AUTH_FILE`.
 - To disable quickly: set `"enabled": false` or `CODEX_FP_DISABLE=1`.
@@ -230,16 +234,16 @@ Exit codes: `0` pass; `2` mismatch; `1` unclear or error. The result is saved to
 
 - **This is a statistical fingerprint, not an official model attestation.** False positives are possible. A block requires 3 valid samples and either Top-1 ≥ 60% or the current model's probability < 10%. If it flags a normal answer, reply 「继续」 to allow just that prompt, or switch to `mode: "warn"`.
 - **Privacy:** prompts, replies, and API keys are never stored. State files only contain candidate probabilities, sample counts, and timestamps. OAuth tokens are used only in memory and, when needed, refreshed and written back to `~/.codex/auth.json`.
-- **Data:** the offline snapshot `data/lmfpd-data.bin` is about 12.4 MB and covers 84 candidate models. It comes from the public Dubias/lmfpd data; detection only needs access to your model upstream.
+- **Data:** a bundled `data/lmfpd-data.bin` snapshot (about 12.4 MB, from the public Dubias/lmfpd data) is used by default. Auto-update is off by default; when enabled, the first actual detection checks immediately and later checks are limited to at most once every 24 hours, with `lmfpd-sdk` trying the primary source `https://lm.ikale.io/data/` and the backup source `https://cdn.jsdmirror.com/npm/lmfpd-data@latest/` in order. The cache is atomically replaced only after the download passes SDK validation and its SHA-256 content checksum matches the value recorded in the bundle, and only when the upstream `builtAt` is newer. Failed downloads or validation, or an older mirror snapshot, keep the existing snapshot, do not affect normal detection, and postpone the next check for 24 hours. By default the cache is `data/lmfpd-data.bin` in the installed plugin directory, and `lmfpd-data.bin.last-check` beside it records the last check attempt; `CODEX_FP_DATA_CACHE` can override the cache path (the stamp is then `<cache>.last-check`). Data checks do not send an API key, prompt, or model reply, but they may expose your IP to any data source contacted (the backup may be used, so no promise is made of only one IP exposure per day).
 - **Platform:** the install script targets Windows. On other platforms, run `codex plugin marketplace add` and `codex plugin add` manually.
 
 ### Development
 
 ```powershell
-npm test        # 25 offline tests
+npm test        # 37 offline tests
 ```
 
-The tests cover config resolution, OAuth wrapping, 401 refresh, fingerprint verdicts, per-message checks, optional TTL caching, per-prompt “continue” overrides, and fail-open behavior. A live healthy-path test uses the network and consumes 3 model requests.
+The tests cover config resolution, OAuth wrapping, 401 refresh, fingerprint verdicts, per-message checks, optional TTL caching, reference-data auto-update and offline fallback, per-prompt “continue” overrides, and fail-open behavior. A live healthy-path test uses the network and consumes 3 model requests.
 
 ### License & credits
 
