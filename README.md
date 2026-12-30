@@ -112,13 +112,13 @@ node scripts\check.mjs --provider chatgpt --json
 
 - **这是统计指纹，不是官方鉴定**，可能有误报。只有 3 个样本都有效、且 Top-1 ≥ 60% 或当前模型 < 10% 时才会拦。遇到误报，回复「继续」放行这一条即可，或改成 `mode: "warn"`。
 - **隐私**：不保存 prompt、模型回复或 API key。状态文件只记录候选概率、样本数和时间；OAuth token 只在内存中使用，必要时刷新并写回 `~/.codex/auth.json`。
-- **数据**：随包附带 `data/lmfpd-data.bin` 离线快照（约 12.4 MB，来自 Dubias/lmfpd 公开数据）。自动更新默认关闭；开启后首次下一次实际检测会立即检查，之后每 24 小时最多检查一次参考库，由 `lmfpd-sdk` 依次尝试更新源 `https://lm.ikale.io/data/` 和备用源 `https://cdn.jsdmirror.com/npm/lmfpd-data@latest/`。只有下载、SDK 校验并通过缓存内记录的 SHA-256 内容校验，且上游 `builtAt` 更新时才原子替换缓存；下载失败、校验失败或镜像数据较旧时保留现有快照，不影响正常检测，并延后 24 小时再试。缓存默认位于安装插件目录下的 `data/lmfpd-data.bin`，同目录下的 `lmfpd-data.bin.last-check` 记录上次检查尝试时间；可用 `CODEX_FP_DATA_CACHE` 覆盖缓存路径（此时时间戳文件为 `<缓存路径>.last-check`）。数据检查不发送 API Key、提示词或模型回复，但可能向所访问的数据源暴露 IP（可能访问备用源，因此不承诺每天只暴露一次 IP）。
+- **数据**：随包附带 `data/lmfpd-data.bin` 离线快照（约 12.4 MB，来自 Dubias/lmfpd 公开数据）。自动更新默认关闭；开启后首次下一次实际检测会立即检查，之后每 24 小时最多检查一次参考库，由 `lmfpd-sdk` 依次尝试更新源 `https://lm.ikale.io/data/` 和备用源 `https://cdn.jsdmirror.com/npm/lmfpd-data@latest/`。只有下载、SDK 校验并通过缓存内记录的 SHA-256 内容校验，且上游 `builtAt` 更新时才原子替换缓存；并发 hook 进程的更新检查会通过临时锁文件 `<缓存路径>.update.lock`（默认为 `data/lmfpd-data.bin.update.lock`）串行化，避免重复下载或旧快照覆盖新快照。下载失败、校验失败或镜像数据较旧时保留现有快照，不影响正常检测，并延后 24 小时再试（本地缓存缺失或损坏且下载失败时同样会记录 `.last-check` 退避 24 小时）。缓存默认位于安装插件目录下的 `data/lmfpd-data.bin`，同目录下的 `lmfpd-data.bin.last-check` 记录上次检查尝试时间；可用 `CODEX_FP_DATA_CACHE` 覆盖缓存路径（此时时间戳文件为 `<缓存路径>.last-check`，锁文件为 `<缓存路径>.update.lock`）。数据检查不发送 API Key、提示词或模型回复，但可能向所访问的数据源暴露 IP（可能访问备用源，因此不承诺每天只暴露一次 IP）。
 - **平台**：安装脚本针对 Windows；其他平台可手动执行 `codex plugin marketplace add` 与 `codex plugin add`。
 
 ### 开发
 
 ```powershell
-npm test        # 37 个离线测试
+npm test        # 44 个离线测试
 ```
 
 测试覆盖配置解析、OAuth 包装、401 刷新、指纹判定、逐条检测、可选 TTL 缓存、参考库自动更新与离线回退、继续只放行本轮和 fail-open。真实健康路径测试需要联网，会消耗 3 次模型请求。
@@ -234,13 +234,13 @@ Exit codes: `0` pass; `2` mismatch; `1` unclear or error. The result is saved to
 
 - **This is a statistical fingerprint, not an official model attestation.** False positives are possible. A block requires 3 valid samples and either Top-1 ≥ 60% or the current model's probability < 10%. If it flags a normal answer, reply 「继续」 to allow just that prompt, or switch to `mode: "warn"`.
 - **Privacy:** prompts, replies, and API keys are never stored. State files only contain candidate probabilities, sample counts, and timestamps. OAuth tokens are used only in memory and, when needed, refreshed and written back to `~/.codex/auth.json`.
-- **Data:** a bundled `data/lmfpd-data.bin` snapshot (about 12.4 MB, from the public Dubias/lmfpd data) is used by default. Auto-update is off by default; when enabled, the first actual detection checks immediately and later checks are limited to at most once every 24 hours, with `lmfpd-sdk` trying the primary source `https://lm.ikale.io/data/` and the backup source `https://cdn.jsdmirror.com/npm/lmfpd-data@latest/` in order. The cache is atomically replaced only after the download passes SDK validation and its SHA-256 content checksum matches the value recorded in the bundle, and only when the upstream `builtAt` is newer. Failed downloads or validation, or an older mirror snapshot, keep the existing snapshot, do not affect normal detection, and postpone the next check for 24 hours. By default the cache is `data/lmfpd-data.bin` in the installed plugin directory, and `lmfpd-data.bin.last-check` beside it records the last check attempt; `CODEX_FP_DATA_CACHE` can override the cache path (the stamp is then `<cache>.last-check`). Data checks do not send an API key, prompt, or model reply, but they may expose your IP to any data source contacted (the backup may be used, so no promise is made of only one IP exposure per day).
+- **Data:** a bundled `data/lmfpd-data.bin` snapshot (about 12.4 MB, from the public Dubias/lmfpd data) is used by default. Auto-update is off by default; when enabled, the first actual detection checks immediately and later checks are limited to at most once every 24 hours, with `lmfpd-sdk` trying the primary source `https://lm.ikale.io/data/` and the backup source `https://cdn.jsdmirror.com/npm/lmfpd-data@latest/` in order. The cache is atomically replaced only after the download passes SDK validation and its SHA-256 content checksum matches the value recorded in the bundle, and only when the upstream `builtAt` is newer. Concurrent update checks across hook processes are serialized with a temporary lock file `<cache>.update.lock` (`data/lmfpd-data.bin.update.lock` by default) to avoid duplicate downloads or downgrade races. Failed downloads or validation, or an older mirror snapshot, keep the existing snapshot, do not affect normal detection, and postpone the next check for 24 hours (including when the local cache is missing or corrupted and the download fails, which still records `.last-check` to back off for 24 hours). By default the cache is `data/lmfpd-data.bin` in the installed plugin directory, and `lmfpd-data.bin.last-check` beside it records the last check attempt; `CODEX_FP_DATA_CACHE` can override the cache path (the stamp is then `<cache>.last-check` and the lock file is `<cache>.update.lock`). Data checks do not send an API key, prompt, or model reply, but they may expose your IP to any data source contacted (the backup may be used, so no promise is made of only one IP exposure per day).
 - **Platform:** the install script targets Windows. On other platforms, run `codex plugin marketplace add` and `codex plugin add` manually.
 
 ### Development
 
 ```powershell
-npm test        # 37 offline tests
+npm test        # 44 offline tests
 ```
 
 The tests cover config resolution, OAuth wrapping, 401 refresh, fingerprint verdicts, per-message checks, optional TTL caching, reference-data auto-update and offline fallback, per-prompt “continue” overrides, and fail-open behavior. A live healthy-path test uses the network and consumes 3 model requests.
